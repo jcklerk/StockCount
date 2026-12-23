@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {recountTargets,startRecount,recountAllows,recountRecord,endRecount,recountSummary} from '../src/recount.js';
+import {parseCSV,encodeStore,decodeStore,importGroups} from '../src/inventory.js';
+const a='8715999123525',b='4006381333931',c='96385074';
+const products={[a]:{name:'A',category:'Skis',productCode:'SIWE-012-74-3941'},[b]:{name:'B',category:'Boots'},[c]:{name:'C',category:'Skis'}};
+const store={id:'main',name:'Store',counts:{[a]:{quantity:4,purchase:1299,selling:2000,updated:1},[b]:{quantity:7,updated:1}},log:[{barcode:a,delta:4}]};
+const data={active:'main',stores:[store],products};
+test('category start resets only the target category and preserves prices',()=>{
+ const next=startRecount(store,products,'category','Skis',99);
+ assert.deepEqual(next.recount.barcodes,[a]);
+ assert.equal(next.counts[a].quantity,0);
+ assert.equal(next.counts[a].purchase,1299);
+ assert.equal(next.counts[b].quantity,7);
+ assert.equal(store.counts[a].quantity,4);
+ assert.equal(recountAllows(next,products,b),false);
+ assert.equal(recountAllows(next,products,c),true);
+ assert.equal(recountAllows(next,products,'new','Skis'),true);
+ assert.equal(recountAllows(next,products,'new','Boots'),false);
+});
+test('single product and all scopes, no accidental outsides',()=>{
+ const single=startRecount(store,products,'product',b);
+ assert.equal(single.counts[a].quantity,4);
+ assert.equal(single.counts[b].quantity,0);
+ assert.equal(recountAllows(single,products,a),false);
+ const all=startRecount(store,products,'all','');
+ assert.equal(all.counts[a].quantity,0);assert.equal(all.counts[b].quantity,0);
+ assert.equal(recountAllows(all,products,c),true);
+ assert.throws(()=>startRecount(all,products,'all',''));
+ assert.throws(()=>startRecount(store,products,'category','Missing'));
+});
+test('recount survives JSON roundtrip, reports variance and can finish or cancel',()=>{
+ let next=JSON.parse(JSON.stringify(startRecount(store,products,'all','')));
+ next={...next,counts:{...next.counts,[a]:{...next.counts[a],quantity:5},[c]:{quantity:2}},recount:recountRecord(next,c)};
+ assert.deepEqual(recountSummary(next),{previous:11,current:7,products:3,counted:2});
+ assert.deepEqual(endRecount(next,true),store);
+ const finished=endRecount(next);
+ assert.equal(finished.counts[a].quantity,5);
+ assert.equal(finished.counts[b].quantity,0);
+ assert.equal(finished.counts[c].quantity,2);
+ assert.equal(finished.recount,undefined);
+});
+test('CSV and share link preserve optional category and product code; existing catalog values remain',()=>{
+ const [group]=parseCSV('Barcode;Product name;Quantity;SKU;Category\n'+a+';A;4;SIWE-012-74-3941;Skis\n'+b+';B;2;000012;Boots');
+ assert.equal(group.items[0].productCode,'SIWE-012-74-3941');assert.equal(group.items[1].productCode,'000012');
+ const decoded=decodeStore(encodeStore(store,products));assert.equal(decoded.items[0].productCode,'SIWE-012-74-3941');assert.equal(decoded.items[0].category,'Skis');
+ const merged=importGroups(data,[group],{current:true});assert.equal(merged.products[b].productCode,'000012');assert.equal(merged.products[a].productCode,'SIWE-012-74-3941');
+ const active=startRecount(store,products,'all','');
+ assert.throws(()=>importGroups({...data,stores:[active]},[group],{current:true}));
+ const copy=importGroups({...data,stores:[active]},[group]);assert.equal(copy.stores.length,2);
+});
